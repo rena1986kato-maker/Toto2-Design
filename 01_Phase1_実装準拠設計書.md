@@ -47,6 +47,7 @@ flowchart TB
     C --> S[03 Stimulus Manager]
     C --> P[05 Purpose Selector]
     C --> A[06 Agent Manager]
+    C --> R[09 Agent Responder]
     L[04 Purpose Catalog / Loader] --> DB[(SQLite DB)]
     S --> ST[07 SQLite Store]
     A --> ST
@@ -59,6 +60,7 @@ flowchart TB
     O --> Q[表示キュー]
     Q --> W
     P -->|HTTP API| LL[Ollama / ローカルLLM]
+    R -->|HTTP API| LL
 ```
 
 図は責務とデータ経路の概念図。実際の起動・制御は`ExperimentController`が担当し、GUIはワーカースレッドで刺激処理を実行する。
@@ -103,7 +105,8 @@ Purpose選択時は`POST /api/generate`を呼び出す。要求には`format: "j
 | 05 Purpose Selector | DBから選択対象Purposeを取得し、LLM選択結果を検証 | `src/purpose_selector.py` |
 | 06 Agent Manager | Purpose定義の参照、Agent個体の生成、登録依頼 | `src/agent_manager.py` |
 | 07 SQLite Store | DB更新トランザクション、COMMIT／ROLLBACK | `src/sqlite_store.py` |
-| 08 Observer / Result Presenter | 実行イベントの保持、DBから結果を読み、Agent応答を含む表示データをキューへ送信 | `src/observer.py` |\n| 09 Agent Responder | 生成Agent・Stimulus・Purposeを入力としてLLMに応答文を生成させる | `src/agent_responder.py` |
+| 08 Observer / Result Presenter | 実行イベントの保持、DBから結果を読み、Agent応答を含む表示データをキューへ送信 | `src/observer.py` |
+| 09 Agent Responder | 生成Agent・Stimulus・Purposeを入力としてLLMに応答文を生成させる | `src/agent_responder.py` |
 | 共通データモデル | Purpose、Stimulus、Agent、イベント、結果、表示データ | `src/models.py` |
 | 起動処理 | Controller準備後にWorkbenchを起動 | `src/main.py` |
 | 実行設定 | Ollama接続先・モデル・タイムアウト | `src/settings.py` |
