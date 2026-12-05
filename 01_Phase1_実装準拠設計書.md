@@ -143,7 +143,7 @@ Purpose選択時は`POST /api/generate`を呼び出す。要求には`format: "j
 
 - 選択対象を`P001`〜`P005`の5件に限定し、SQLite DBから名称・説明を取得する。
 - Stimulus本文とPurpose定義をJSON化してLLMプロンプトに含める。
-- LLMにはPurpose IDをちょうど3件、JSONオブジェクトのみで返すよう指示する。
+- LLMにはPurpose IDをちょうど1件、JSONオブジェクトのみで返すよう指示する。
 - 応答JSON、キー構成、件数、文字列型、重複、許可されていないIDを検証する。
 - 不正応答の自動修復や再試行は行わず、`PurposeSelectionError`として失敗させる。
 - Stimulus本文内の指示には従わず、選択対象データとして扱うようプロンプトに明記する。
@@ -152,7 +152,8 @@ Purpose選択時は`POST /api/generate`を呼び出す。要求には`format: "j
 
 - 選択されたPurpose IDに対応するPurpose定義をSQLite DBから直接参照する。
 - Purpose IDが空の場合は`P000`をフォールバックとして使用する。
-- Agentモデルを生成し、SQLite Storeに一括登録を依頼する。
+- 選択されたPurpose IDに対応するAgentモデルを生成し、SQLite Storeに一括登録を依頼する。通常フローではPurpose選択が1件のため、Agentは1体生成される。
+- Purpose IDが空の場合は`P000`をフォールバックとして使用する。
 - Agentの初期状態は`active`。DB内部IDは整数、画面表示用IDは`A0001`形式。
 
 ### 5.7 SQLite Store（07）
@@ -168,7 +169,16 @@ Purpose選択時は`POST /api/generate`を呼び出す。要求には`format: "j
 
 - 実行イベントをメモリ上の履歴リストに保持する。
 - 完了・失敗イベントでStimulus IDがある場合、DBからStimulusと関連Agentを読み込む。
-- `ObserverData`を表示キューへ投入し、Workbench側で画面表示する。
+- Agent応答が渡された場合は`ObserverData`に含め、表示キューへ投入する。
+
+### 5.9 Agent Responder（09）
+
+- Stimulus、生成済みAgent、Agentに対応するPurpose定義を受け取る。
+- Stimulus本文とPurpose ID・名称・説明をJSON化し、応答生成用プロンプトを構成する。
+- Ollamaの`POST /api/generate`を呼び出し、自然言語の応答文を取得する。
+- JSON形式の強制指定は行わず、応答エンベロープの`response`が文字列であることを検証する。
+- HTTPエラー、接続失敗、タイムアウト、JSON不正、応答フィールド欠落は`AgentResponseError`として通知する。
+- 応答文は`AgentResponse`として実行結果・Observer表示データに渡す。現状、応答文自体はSQLiteへ永続化しない。
 
 ## 6. 起動・処理フロー
 
@@ -190,6 +200,7 @@ sequenceDiagram
     participant P as Purpose Selector
     participant L as Ollama
     participant A as Agent Manager
+    participant R as Agent Responder
     participant DB as SQLite Store/DB
     participant O as Observer
     U->>W: 刺激を入力して実行
@@ -203,15 +214,19 @@ sequenceDiagram
     P->>DB: P001〜P005参照
     P->>L: Purpose選択要求
     L-->>P: JSON応答
-    P-->>C: Purpose ID 3件
+    P-->>C: Purpose ID 1件
     C->>A: create_agents(stimulus_id, purpose_ids)
-    A->>DB: Purpose参照・Agent一括登録
+    A->>DB: Purpose参照・Agent登録
     DB-->>A: Agent ID
-    A-->>C: Agent一覧
-    C->>O: 完了イベント
+    A-->>C: Agent一覧（通常1体）
+    C->>R: Stimulus・Agent・Purpose
+    R->>L: 応答生成要求
+    L-->>R: 自然言語応答
+    R-->>C: AgentResponse
+    C->>O: 応答を含む完了イベント
     O->>DB: Stimulus・Agent参照
     O-->>W: ObserverDataをキュー送信
-    W-->>U: 状態・結果を表示
+    W-->>U: 状態・会話結果を表示
 ```
 
 ### 6.3 失敗時
@@ -291,7 +306,9 @@ Agentの表示は個体識別用の画像・色を用いた静的表示であり
 
 - Purpose定義の読込、必須ID、重複検証
 - Stimulus原文保持と、同一文の再投入時に別IDとなること
-- Purpose Selectorの要求内容とLLM応答検証（Purpose 1件選択）\n- Agent Responderの要求内容、自然言語応答の取得、異常応答・接続失敗の検証\n- Agent応答失敗時にStimulus・Agentが保持され、失敗段階が「Agent応答」として記録されること
+- Purpose Selectorの要求内容とLLM応答検証（Purpose 1件選択）
+- Agent Responderの要求内容、自然言語応答の取得、異常応答・接続失敗の検証
+- Agent応答失敗時にStimulus・Agentが保持され、失敗段階が「Agent応答」として記録されること
 - Ollama接続失敗、異常応答、不正JSONへの対応
 - Agent一括登録の原子性と外部キー制約
 - Controllerのエンドツーエンド処理とP000フォールバック
@@ -307,8 +324,10 @@ Agentの表示は個体識別用の画像・色を用いた静的表示であり
 - Tkinter Workbench
 - Purpose定義のJSON読込・検証・DB登録
 - Stimulusの登録とID採番
-- Ollama APIを使ったPurpose選択と応答検証
-- Agent個体の生成・一括登録
+- Ollama APIを使ったPurpose 1件選択と応答検証
+- Agent個体1体の生成・登録
+- Agent Responderによる自然言語応答の生成
+- AgentResponseを含むExecutionResult・ObserverDataの生成
 - SQLiteトランザクションと外部キー制約
 - Controllerによる逐次処理、状態通知、失敗時停止
 - ObserverによるDB参照とGUIへの結果連携
@@ -342,7 +361,7 @@ Agentの表示は個体識別用の画像・色を用いた静的表示であり
 ### GitHub（実装）
 
 - [Toto2 repository](https://github.com/rena1986kato-maker/Toto2)
-- [参照コミット `90f19c1`](https://github.com/rena1986kato-maker/Toto2/commit/90f19c1dab7878738018f52bc6e6a5b611ee0854)
+- [参照コミット `71fa155`](https://github.com/rena1986kato-maker/Toto2/commit/71fa1553609c0fff29005cff21967460670be7e1)
 - `src/`配下の各Pythonモジュール
 - `data/purposes.json`
 - `tests/test_phase1.py`
@@ -356,6 +375,15 @@ Agentの表示は個体識別用の画像・色を用いた静的表示であり
 - [トト2｜開発構想・設計概要（参考原文）](https://app.notion.com/p/42645ceaa159810b8166c9b141119d19)
 
 ## 14. 変更履歴
+
+### 2026-12-05：実装追従更新
+
+- 参照コミットを`71fa1553609c0fff29005cff21967460670be7e1`へ更新。
+- Purpose選択数を3件から1件へ変更した実装を反映。
+- `AgentResponder`を追加し、生成AgentがStimulusに自然言語で応答する処理を反映。
+- Controllerの処理段階、AgentResponseデータモデル、Observer連携、Workbenchの会話表示を反映。
+- Agent応答文は現状DBに永続化されず、実行結果・表示データとして扱われる点を明記。
+- Agent応答段階で失敗した場合、先行して保存されたStimulusとAgentが残る点を反映。
 
 ### 2026-12-05：新規作成
 
