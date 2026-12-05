@@ -154,7 +154,6 @@ Purpose選択時は`POST /api/generate`を呼び出す。要求には`format: "j
 ### 5.6 Agent Manager（06）
 
 - 選択されたPurpose IDに対応するPurpose定義をSQLite DBから直接参照する。
-- Purpose IDが空の場合は`P000`をフォールバックとして使用する。
 - 選択されたPurpose IDに対応するAgentモデルを生成し、SQLite Storeに一括登録を依頼する。通常フローではPurpose選択が1件のため、Agentは1体生成される。
 - Purpose IDが空の場合は`P000`をフォールバックとして使用する。
 - Agentの初期状態は`active`。DB内部IDは整数、画面表示用IDは`A0001`形式。
@@ -301,7 +300,7 @@ Stimulus入力日時、Agent生成日時、実行イベント日時はUTC・秒�
 
 Workbenchは刺激入力、実行操作、状態・処理段階、今回の実行結果、Agent一覧・表示領域を持つ。処理はGUIスレッドから分離し、結果はスレッドセーフな`queue.Queue`を介してGUIへ渡す。Workbenchは100msごとにキューをポーリングする。進捗表示には「Agent応答」段階が追加されている。
 
-Agentの表示は個体識別用の画像・色を用いた静的表示であり、エージェントの自律的な動作や相互作用を表現するものではない。
+Agentの表示は個体識別用の画像・色を用いた静的表示であり、エージェントの自律的な動作や相互作用を表現するものではない。StimulusとAgent応答文は「ユーザー」「Agent」の会話形式で表示する。応答文は現状SQLiteに永続化しない。
 
 ## 10. テスト設計・確認状況
 
