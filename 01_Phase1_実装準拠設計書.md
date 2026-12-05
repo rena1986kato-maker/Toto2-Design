@@ -4,7 +4,7 @@
 - 対象：Toto2 Phase 1
 - 文書種別：実装準拠の技術設計・現状記録
 - 実装リポジトリ：[`rena1986kato-maker/Toto2`](https://github.com/rena1986kato-maker/Toto2)
-- 実装参照コミット：`90f19c1dab7878738018f52bc6e6a5b611ee0854`（2026-12-05）
+- 実装参照コミット：`71fa1553609c0fff29005cff21967460670be7e1`（2026-12-05）
 - 設計参照：Notion「トト2｜00_設計基本方針」「Phase 1｜システム構成・モジュール設計」「Phase 1｜DB定義・データフロー」および各ブロック別詳細設計
 
 > 本書は、上記コミット時点のソースコードを読み取り、実装されている内容を記録したもの。Notionの設計資料に記載された案・仮説・未決事項を、実装済み仕様と混同しない。ソースにない挙動は推測で補完しない。
@@ -34,9 +34,9 @@
 
 ### 3.1 Phase 1の目的
 
-ユーザーが入力した刺激（Stimulus）に対し、ローカルLLMにより複数のPurposeを選択し、そのPurposeに対応するAgent個体を生成・保存する。Workbenchから実行状態と結果を確認できる。
+ユーザーが入力した刺激（Stimulus）に対し、ローカルLLMがPurposeを1件選択し、そのPurposeに対応するAgent個体を1体生成・保存する。続いて、そのAgentがPurposeに基づいてStimulusへ自然言語で応答する。Workbenchから処理状態、Agent、会話結果を確認できる。
 
-Phase 1では、Agent個体の生成・識別・記録・表示を主な検証対象とする。Agent同士の会話・相互作用や、自律的な心理活動は実装対象に含まれない。
+Phase 1では、StimulusからPurposeを1件選択し、Agent個体を1体生成したうえで、そのAgentがLLMを用いて応答文を生成する一連の処理を検証対象とする。Agent同士の会話・相互作用や、自律的な心理活動は実装対象に含まれない。
 
 ### 3.2 論理構成
 
@@ -103,7 +103,7 @@ Purpose選択時は`POST /api/generate`を呼び出す。要求には`format: "j
 | 05 Purpose Selector | DBから選択対象Purposeを取得し、LLM選択結果を検証 | `src/purpose_selector.py` |
 | 06 Agent Manager | Purpose定義の参照、Agent個体の生成、登録依頼 | `src/agent_manager.py` |
 | 07 SQLite Store | DB更新トランザクション、COMMIT／ROLLBACK | `src/sqlite_store.py` |
-| 08 Observer / Result Presenter | 実行イベントの保持、DBから結果を読み、表示キューへ送信 | `src/observer.py` |
+| 08 Observer / Result Presenter | 実行イベントの保持、DBから結果を読み、Agent応答を含む表示データをキューへ送信 | `src/observer.py` |\n| 09 Agent Responder | 生成Agent・Stimulus・Purposeを入力としてLLMに応答文を生成させる | `src/agent_responder.py` |
 | 共通データモデル | Purpose、Stimulus、Agent、イベント、結果、表示データ | `src/models.py` |
 | 起動処理 | Controller準備後にWorkbenchを起動 | `src/main.py` |
 | 実行設定 | Ollama接続先・モデル・タイムアウト | `src/settings.py` |
@@ -120,11 +120,11 @@ Purpose選択時は`POST /api/generate`を呼び出す。要求には`format: "j
 ### 5.2 Experiment Controller（02）
 
 - 実験DB、各担当モジュール、Observer、表示キューを初期化する。
-- `prepare_experiment()`でPurpose定義を一度だけ登録する。
-- `run_experiment()`でStimulus登録、Purpose選択、Agent生成を順に実行する。
+- `prepare_experiment()`でPurpose定義を一度だけ登録し、Purpose IDをキーとする辞書をメモリ上に保持する。
+- `run_experiment()`でStimulus登録、Purpose選択、Agent生成、Agent応答生成を順に実行する。
 - `threading.Lock`を使い、同時に複数の刺激処理が走らないようにする。処理中の追加実行はRuntimeErrorとする。
 - 実行IDはプロセス内で`RUN-0001`形式に採番する。
-- 各段階の開始・完了・失敗をObserverへ通知する。
+- 各段階の開始・完了・失敗をObserverへ通知する。Agent応答は完了通知・失敗通知に含める。
 - 例外発生時は失敗段階と例外型・メッセージを結果に記録し、後続処理を停止する。Stimulus等の先行保存済みデータは残る。
 
 ### 5.3 Stimulus Manager（03）
@@ -216,7 +216,7 @@ sequenceDiagram
 
 ### 6.3 失敗時
 
-各段階で例外が発生するとControllerは失敗段階とエラー情報を記録し、後続処理を行わない。Observerは失敗イベントを通知する。すでにコミットされた先行データは保持される。Agent群の登録は一括トランザクションであり、途中の登録失敗時はAgent群全体をロールバックする。
+各段階で例外が発生するとControllerは失敗段階とエラー情報を記録し、後続処理を行わない。Observerは失敗イベントを通知する。すでにコミットされた先行データは保持される。Agent登録はトランザクションで行われる。Agent応答段階で失敗した場合、先に保存されたStimulusとAgentはDBに残るが、応答文は得られない。
 
 ## 7. Purpose定義・選択仕様
 
@@ -231,7 +231,7 @@ sequenceDiagram
 | P004 | 現実的に考える | 制約や実現性を確認したい |
 | P005 | 行動を決める | 次に何をするか決めたい |
 
-通常のPurpose選択対象はP001〜P005。P000はフォールバック用であり、通常のLLM選択候補には含まれない。LLMが返すPurpose IDは3件固定で、重複不可。
+通常のPurpose選択対象はP001〜P005。P000はフォールバック用であり、通常のLLM選択候補には含まれない。LLMが返すPurpose IDは1件固定。通常Agentは1体生成される。
 
 ## 8. SQLiteデータ設計
 
@@ -281,7 +281,7 @@ Stimulus入力日時、Agent生成日時、実行イベント日時はUTC・秒�
 
 ## 9. GUI・Observer
 
-Workbenchは刺激入力、実行操作、状態・処理段階、今回の実行結果、Agent一覧・表示領域を持つ。処理はGUIスレッドから分離し、結果はスレッドセーフな`queue.Queue`を介してGUIへ渡す。Workbenchは100msごとにキューをポーリングする。
+Workbenchは刺激入力、実行操作、状態・処理段階、今回の実行結果、Agent一覧・表示領域を持つ。処理はGUIスレッドから分離し、結果はスレッドセーフな`queue.Queue`を介してGUIへ渡す。Workbenchは100msごとにキューをポーリングする。進捗表示には「Agent応答」段階が追加されている。
 
 Agentの表示は個体識別用の画像・色を用いた静的表示であり、エージェントの自律的な動作や相互作用を表現するものではない。
 
@@ -291,7 +291,7 @@ Agentの表示は個体識別用の画像・色を用いた静的表示であり
 
 - Purpose定義の読込、必須ID、重複検証
 - Stimulus原文保持と、同一文の再投入時に別IDとなること
-- Purpose Selectorの要求内容とLLM応答検証
+- Purpose Selectorの要求内容とLLM応答検証（Purpose 1件選択）\n- Agent Responderの要求内容、自然言語応答の取得、異常応答・接続失敗の検証\n- Agent応答失敗時にStimulus・Agentが保持され、失敗段階が「Agent応答」として記録されること
 - Ollama接続失敗、異常応答、不正JSONへの対応
 - Agent一括登録の原子性と外部キー制約
 - Controllerのエンドツーエンド処理とP000フォールバック
@@ -312,7 +312,7 @@ Agentの表示は個体識別用の画像・色を用いた静的表示であり
 - SQLiteトランザクションと外部キー制約
 - Controllerによる逐次処理、状態通知、失敗時停止
 - ObserverによるDB参照とGUIへの結果連携
-- Phase 1用ユニットテストコード
+- Phase 1用ユニットテストコード（本書ではテスト定義を静的確認。実行結果は未確認）
 
 ### 11.2 Phase 1では未実装／対象外
 
