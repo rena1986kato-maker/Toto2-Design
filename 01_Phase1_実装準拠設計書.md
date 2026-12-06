@@ -375,7 +375,7 @@ Agentの表示は個体識別用の画像・色を用いた静的表示であり
 ### Box（現行の構想・基本設計）
 - [00_設計基本方針_v004.md](https://app.box.com/file/2636340421971)
 - [02_全体設計・開発の進め方_v010.md](https://app.box.com/file/2637334017493)
-- [03_会話機能基本設計_v005.md](https://app.box.com/file/NEW_CONV_ID)
+- [03_会話機能基本設計_v005.md](https://app.box.com/file/2637360277297)
 
 ### Notion（移行元の旧資料・履歴）
 - [トト2｜00_設計基本方針](https://app.notion.com/p/42645ceaa159815fb30ece1de4879936)
