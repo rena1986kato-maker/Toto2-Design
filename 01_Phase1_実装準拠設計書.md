@@ -9,6 +9,8 @@
 
 > 本書は、上記コミット時点のソースコードを読み取り、実装されている内容を記録したもの。Notionの設計資料に記載された案・仮説・未決事項を、実装済み仕様と混同しない。ソースにない挙動は推測で補完しない。
 
+> **現行差分の読み方：** 3〜14章は上記参照コミット時点の記録である。2026-12-06に追加した会話機能の実装状況は15章を正とし、相違する記述は15章が優先する。15章は参照コミット上の未コミット作業ツリーを記録しており、GitHubへの反映・マージを意味しない。
+
 ## 1. 目的・適用範囲
 
 本書は、Toto2 Phase 1の実装構造、モジュール責務、処理フロー、データ構造、実行環境およびテスト構成を、実装コードに基づいて把握するための資料である。
@@ -392,3 +394,85 @@ Agentの表示は個体識別用の画像・色を用いた静的表示であり
 - Toto2の参照コミット`90f19c1dab7878738018f52bc6e6a5b611ee0854`を静的に読み取り、Phase 1の実装準拠設計書を作成。
 - Notionの上位方針およびPhase 1設計資料を参照し、設計上の案・未決事項と実装済み内容を区別。
 - テストコードは確認したが、テスト実行は行っていない。
+
+## 15. 2026-12-06時点の会話機能作業ツリー
+
+### 15.1 参照状態と適用範囲
+
+- Toto2-Designの`main`は`e56d64b942bfdc8aab848aabc63adb23ab21e202`を確認した。
+- Toto2の`main`および作業ツリーの基点は`71fa1553609c0fff29005cff21967460670be7e1`で一致していた。
+- 以下はその基点に対するローカル作業ツリーの実装事実であり、実装側リポジトリへのコミット・プッシュは未実施。
+- 元のTkinter・単発実験フローは残し、別入口のHTML会話Workbenchと永続会話フローを追加している。
+
+### 15.2 AIモードとPurposeの整理
+
+会話フローのAIモードIDは`conversation`と`deep_thinking`。保存するPrompt IDはそれぞれ`PROMPT_CONVERSATION_V1`と`PROMPT_DEEP_THINKING_V1`。これは会話の組み立て方を示す応答方針であり、Purpose IDとは別軸である。
+
+ユーザー承認済みの今回の判断として、両モードは固定Purpose `P000`（「分からないことを整理する」）を使用する。会話フローではPurpose Selectorを呼ばない。P001〜P005の既存定義とPurpose Selectorの従来機能は変更せず保持する。
+
+これはBox基本設計の「AIモードからPurposeを一意に決定する」案をそのまま実装したものではない。会話重視／熟考重視に既存P001〜P005を割り当てる対応表は作成せず、新Purposeも追加していない。モードとPromptのIDを分離してP000を固定する方針が今回の実装判断である。
+
+### 15.3 会話処理・履歴
+
+HTML Workbenchの送信処理は以下の順で進む。
+
+1. 新規Conversationを作成するか、選択されたConversationを確認する。
+2. Stimulus、処理中Turn、Stimulusを参照するuser MessageをDBへ保存する。
+3. 固定Purpose P000のAgentを1体生成する。
+4. 同一Conversationの完了済み履歴から直近10ターンを取得し、古い順に配置する。
+5. 選択中のAIモードでAgent応答を生成する。
+6. Agent MessageとAgentの関連を保存し、Turnをcompletedにする。失敗時はTurnをfailedにし、失敗段階とエラー情報を記録する。
+
+会話重視はLLMを1回呼び出す。熟考重視は回答準備用の短い整理と最終回答の合計2回呼び出す。整理結果は利用者向けの逐語的内部推論として表示・保存せず、最終回答のみAgent応答として保存する。両モードとも同じ履歴範囲選択を用い、履歴によるPurpose／モードの自動変更、要約、自動削除、再分析ループは行わない。
+
+入力本文の二重保存は避ける。user Message行は`speaker_type='user'`、`content=NULL`、`stimulus_id`参照で表し、入力本文は既存`stimulus`表だけに保存する。Agent Message行は`speaker_type='agent'`として応答`content`、`agent_id`、`purpose_id`を保持する。会話履歴はConversation IDに限定して取得する。失敗Turnは表示履歴・DBには残るが、LLM投入履歴からは除外する。
+
+### 15.4 SQLiteとトランザクション
+
+永続会話DBは`experiments/toto2.sqlite3`。起動時に`PRAGMA user_version`を使うスキーマversion 1のマイグレーションを実行する。追加テーブルは`conversation`、`conversation_turn`、`conversation_message`で、TurnのConversation内連番、状態制約、Message重複防止、関連外部キー、履歴検索用indexを持つ。既存のPurpose／Stimulus／Agent表を再利用する。
+
+`start_conversation_turn`はStimulus・Turn・user Message・Conversation更新を一つのトランザクションで保存する。Agent生成は既存Agent登録処理を利用する。応答完了時はAgentとAgent Messageの保存、およびTurn完了を一つのトランザクションで行う。失敗時はTurn失敗情報を保存する。失敗情報の保存自体に失敗した場合は、その二次エラーも返却エラー情報に加える。
+
+Purpose初期登録は重複時に無視するが、既存IDの名称・説明がカタログと異なる場合は明示的にエラーにする。既存`experiment_*.sqlite3`は自動移行・上書き・削除しない。会話DBはローカルユーザーデータとしてGit管理対象外。
+
+### 15.5 Ollama・コンテキスト予算
+
+既存の`TOTO2_OLLAMA_BASE_URL`、`TOTO2_OLLAMA_MODEL`、`TOTO2_OLLAMA_TIMEOUT_SECONDS`設定と`urllib.request`を再利用し、`POST /api/generate`を使用する。追加のLLM接続先や依存パッケージはない。`TOTO2_OLLAMA_CONTEXT_LENGTH`（既定4096）は履歴選択の予算見積もりに使用する。
+
+Python側では文字種に基づく保守的なトークン概算と出力予約を用いて、必要時に最古の完了済みTurn全体からLLM入力を短縮する。除外数はTurnに記録され、画面にも通知する。保存履歴自体は削除しない。これはモデル固有tokenizerによる厳密な計数ではない。応答の`prompt_eval_count`が設定コンテキストを使い切った場合と、生成が長さ上限で終了した場合は成功扱いにしない。
+
+作業時のローカルOllama環境では`qwen3.5:4b`と実効4096コンテキストを確認し、`/api/generate`への連続2回の実リクエストが応答することを確認した。これはモード処理全体をブラウザーから実機LLMまで通した受入試験ではない。
+
+### 15.6 Workbench・起動
+
+既存`python src\main.py`のTkinter画面は保持する。会話Workbenchは`python src\web_main.py`で起動し、既定では`127.0.0.1:8765`のみで待ち受ける。`--host 0.0.0.0`指定によりローカルネットワークから接続できるが、認証機能はなく、インターネット公開は対象外。会話選択・再開、モード選択、送信中・成功・失敗表示、直近ターンの新しい順表示、表示履歴のコピーを提供する。モバイル幅では各領域を縦に並べる。
+
+HTMLの生成値はDOMの`textContent`で描画する。履歴表示の上限（10ターン）とLLM投入履歴の上限・コンテキスト短縮は別の設定・処理として扱う。Observerの会話／Turn識別情報連携は維持する。会話HTTPサーバーはPython標準ライブラリの`ThreadingHTTPServer`を利用し、Controllerの既存ロックで同時ターン処理を一つに制限する。
+
+起動・LAN利用の詳細は、実装リポジトリの新設`README.md`を参照。
+
+### 15.7 テスト・実機確認
+
+実行コマンド：
+
+```powershell
+python -m unittest discover -s C:\Toto2\tests -v
+```
+
+確認結果は24テスト成功（既存Phase 1テスト16件を含む）。新規テストではスキーマ移行とPurpose登録の冪等性、Conversation別履歴、順序と件数、1回／2回モード呼び出し、固定P000、再起動後の履歴取得、履歴短縮記録、LLM失敗時のfailed保存、およびHTTP API経由の入力から応答保存までを確認した。`git diff --check`も成功。
+
+統合ブラウザーで幅390pxと1440pxのレイアウトを確認し、横スクロールが発生しないこと、選択モード・会話表示・コピー成功表示を確認した。このUI操作はHTTP応答をモックしており、実機Ollamaと接続した画面送信ではない。物理スマートフォンでの操作は未確認。
+
+### 15.8 設計差分・未実装・リスク
+
+- Boxのモード→Purpose一意対応案に対し、今回承認された固定P000＋別Prompt ID方式を採用した。Box設計資料は変更していない。
+- スマートフォンを含むLAN内利用はできるが、HTTPサーバーに認証・TLSはない。信頼できるLAN以外では公開しない。
+- トークン概算は厳密でなく、モデルの実際のtokenizerを利用していない。長い固定プロンプトやモデル差による実行時失敗の可能性が残る。
+- 物理端末、長時間連続運用、同時に複数端末から送信した際のUX、実機Ollama接続のブラウザーE2E、バックアップ／復元は未確認。
+- 外部公開、認証、複数ユーザー、長期記憶、履歴要約、Purpose自動選択／自動変更、Coordinator、複数Agent、Agent間会話、応答内容の品質評価・フィルタリング、別設計のSQLiteデータ確認ログは実装していない。
+
+### 2026-12-06：会話機能作業ツリー追記
+
+- 最新mainの基点を確認し、永続会話用スキーマ、Conversation管理、モード別Agent応答、HTML Workbench、起動方法、テスト結果を実装事実として追記。
+- P000固定とモード／Prompt ID分離がBox基本設計と異なる点、および未確認事項を明記。
+- この更新はToto2-Designのローカル作業ツリーにのみ適用。GitHubへのコミット・プッシュは行っていない。
